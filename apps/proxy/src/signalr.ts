@@ -3,15 +3,11 @@ import {
   HubConnection,
   LogLevel,
 } from "@microsoft/signalr";
-import { inflateSync } from "zlib";
-import type { WsMessage } from "@f1-dashboard/types";
+import { inflateSync } from "node:zlib";
+import type { RaceStateManager } from "./state.js";
 
 const SIGNALR_URL = "https://livetiming.formula1.com/signalR";
 
-// Topics that carry zlib-compressed payloads (base64-encoded)
-const COMPRESSED_TOPICS = new Set(["CarData.z", "Position.z"]);
-
-// Topics to subscribe to on the Streaming hub
 const TOPICS = [
   "TimingData",
   "TimingAppData",
@@ -24,77 +20,61 @@ const TOPICS = [
   "Position.z",
 ];
 
-type UpdateCallback = (messages: WsMessage[]) => void;
+const COMPRESSED = new Set(["CarData.z", "Position.z"]);
 
 function decompress(encoded: string): unknown {
   const buf = Buffer.from(encoded, "base64");
   const raw = inflateSync(buf);
-  return JSON.parse(raw.toString("utf8"));
+  return JSON.parse(raw.toString("utf8")) as unknown;
 }
 
-function parseCarDataZ(raw: unknown): WsMessage | null {
-  // Placeholder — full parser implemented in issue #13
-  return {
-    type: "car_data",
-    payload: raw,
-    ts: Date.now(),
-  };
-}
+type BroadcastFn = (messages: ReturnType<RaceStateManager["fullSnapshot"]>) => void;
 
-function parsePositionZ(raw: unknown): WsMessage | null {
-  // Placeholder — full parser implemented in issue #13
-  return {
-    type: "car_positions",
-    payload: raw,
-    ts: Date.now(),
-  };
-}
-
-function parseTimingData(data: unknown): WsMessage | null {
-  // Placeholder — full parser implemented in issue #13
-  return {
-    type: "timing_tower",
-    payload: data,
-    ts: Date.now(),
-  };
-}
-
-function parseRaceControl(data: unknown): WsMessage | null {
-  return {
-    type: "race_control",
-    payload: data,
-    ts: Date.now(),
-  };
-}
-
-function parseTeamRadio(data: unknown): WsMessage | null {
-  return {
-    type: "team_radio",
-    payload: data,
-    ts: Date.now(),
-  };
-}
-
-function dispatchTopic(
+function dispatch(
   topic: string,
   data: unknown,
-  cb: UpdateCallback
+  state: RaceStateManager,
+  broadcast: BroadcastFn
 ): void {
-  let msg: WsMessage | null = null;
+  let messages: ReturnType<RaceStateManager["fullSnapshot"]> = [];
 
-  if (COMPRESSED_TOPICS.has(topic) && typeof data === "string") {
-    const decompressed = decompress(data);
-    if (topic === "CarData.z") msg = parseCarDataZ(decompressed);
-    if (topic === "Position.z") msg = parsePositionZ(decompressed);
-  } else if (topic === "TimingData") {
-    msg = parseTimingData(data);
-  } else if (topic === "RaceControlMessages") {
-    msg = parseRaceControl(data);
-  } else if (topic === "TeamRadio") {
-    msg = parseTeamRadio(data);
+  try {
+    const payload = COMPRESSED.has(topic) && typeof data === "string"
+      ? decompress(data)
+      : data;
+
+    switch (topic) {
+      case "TimingData":
+        messages = state.applyTimingData(payload);
+        break;
+      case "TimingAppData":
+        messages = state.applyTimingAppData(payload);
+        break;
+      case "Position.z":
+        messages = state.applyPositionZ(payload);
+        break;
+      case "CarData.z":
+        messages = state.applyCarDataZ(payload);
+        break;
+      case "RaceControlMessages":
+        messages = state.applyRaceControl(payload);
+        break;
+      case "TeamRadio":
+        messages = state.applyTeamRadio(payload);
+        break;
+      case "SessionInfo":
+        messages = state.applySessionInfo(payload);
+        break;
+      default:
+        // TrackStatus, TimingStats — not yet consumed
+        break;
+    }
+  } catch (err) {
+    console.error(`[signalr] error processing topic ${topic}:`, err);
+    return;
   }
 
-  if (msg) cb([msg]);
+  if (messages.length > 0) broadcast(messages);
 }
 
 function buildConnection(): HubConnection {
@@ -102,44 +82,52 @@ function buildConnection(): HubConnection {
     .withUrl(SIGNALR_URL)
     .withAutomaticReconnect({
       nextRetryDelayInMilliseconds(ctx) {
-        // Exponential backoff: 1s, 2s, 4s, 8s … capped at 30s (INV-002)
+        // INV-002: exponential backoff, base 1s, cap 30s, jitter
         const delay = Math.min(1000 * 2 ** ctx.previousRetryCount, 30_000);
-        const jitter = Math.random() * 500;
-        return delay + jitter;
+        return delay + Math.random() * 500;
       },
     })
     .configureLogging(LogLevel.Warning)
     .build();
 }
 
-export async function startSignalR(cb: UpdateCallback): Promise<void> {
+export async function startSignalR(
+  state: RaceStateManager,
+  broadcast: BroadcastFn
+): Promise<void> {
   const conn = buildConnection();
 
   conn.on("Streaming", (topic: string, data: unknown) => {
-    dispatchTopic(topic, data, cb);
+    dispatch(topic, data, state, broadcast);
   });
 
-  conn.onreconnecting(() =>
-    console.log("[signalr] reconnecting…")
-  );
-  conn.onreconnected(() => {
-    console.log("[signalr] reconnected");
-    subscribeTopics(conn);
+  // Some F1 timing versions use lowercase
+  conn.on("streaming", (topic: string, data: unknown) => {
+    dispatch(topic, data, state, broadcast);
   });
-  conn.onclose(() =>
-    console.warn("[signalr] connection closed — will retry")
-  );
+
+  conn.onreconnecting(() => console.log("[signalr] reconnecting…"));
+  conn.onreconnected(async () => {
+    console.log("[signalr] reconnected — re-subscribing");
+    await subscribe(conn);
+  });
+  conn.onclose(() => console.warn("[signalr] connection closed"));
 
   try {
     await conn.start();
     console.log("[signalr] connected");
-    await subscribeTopics(conn);
+    await subscribe(conn);
   } catch (err) {
     console.error("[signalr] initial connection failed:", err);
+    // Will retry via withAutomaticReconnect
   }
 }
 
-async function subscribeTopics(conn: HubConnection): Promise<void> {
-  await conn.invoke("Subscribe", TOPICS);
-  console.log("[signalr] subscribed to topics:", TOPICS.join(", "));
+async function subscribe(conn: HubConnection): Promise<void> {
+  try {
+    await conn.invoke("Subscribe", TOPICS);
+    console.log("[signalr] subscribed:", TOPICS.join(", "));
+  } catch (err) {
+    console.error("[signalr] subscribe failed:", err);
+  }
 }

@@ -1,35 +1,35 @@
 import { WebSocketServer } from "ws";
+import { RaceStateManager } from "./state.js";
 import { startSignalR } from "./signalr.js";
-import { startOpenF1Poller } from "./openf1.js";
+import { startOpenF1Poller, startManagementServer } from "./openf1.js";
 import { broadcast, registerClient, unregisterClient } from "./broadcast.js";
-import { mergeState } from "./merger.js";
 
-const PORT = Number(process.env.PORT ?? 8080);
+const WS_PORT = Number(process.env.PORT ?? 8080);
+const MGMT_PORT = Number(process.env.MGMT_PORT ?? 8081);
 
-const wss = new WebSocketServer({ port: PORT });
+const state = new RaceStateManager();
+const wss = new WebSocketServer({ port: WS_PORT });
 
 wss.on("listening", () => {
-  console.log(`[proxy] WebSocket server listening on ws://localhost:${PORT}`);
+  console.log(`[proxy] WebSocket server on ws://localhost:${WS_PORT}`);
 });
 
 wss.on("connection", (socket) => {
   registerClient(socket);
+
+  // Send full snapshot to newly connected client (INV-004 analogue for server)
+  const snapshot = state.fullSnapshot();
+  snapshot.forEach((msg) => socket.send(JSON.stringify(msg)));
   socket.send(JSON.stringify({ type: "connected", payload: null, ts: Date.now() }));
+
   socket.on("close", () => unregisterClient(socket));
   socket.on("error", (err) => {
-    console.error("[proxy] client socket error:", err.message);
+    console.error("[proxy] client error:", err.message);
     unregisterClient(socket);
   });
 });
 
-// SignalR emits partial state updates → merger combines → broadcast sends
-startSignalR((update) => {
-  const state = mergeState("signalr", update);
-  broadcast(state);
-});
-
-// OpenF1 poller emits telemetry updates (car_data, location)
-startOpenF1Poller((update) => {
-  const state = mergeState("openf1", update);
-  broadcast(state);
-});
+// Both sources feed into the same broadcast channel
+startSignalR(state, broadcast);
+startOpenF1Poller(state, broadcast);
+startManagementServer(state, MGMT_PORT);

@@ -9,7 +9,10 @@ import type {
   Weather,
   Session,
   WsMessage,
+  CarDataPoint,
+  LocationPoint,
 } from "@f1-dashboard/types";
+import { useTelemetryStore } from "./telemetry";
 
 interface RaceState {
   connected: boolean;
@@ -37,6 +40,16 @@ export const useRaceStore = create<RaceState>((set) => ({
   weather: null,
 
   applyMessage(msg: WsMessage) {
+    // Telemetry goes to a separate store — handled here to avoid re-renders
+    if (msg.type === "car_data") {
+      useTelemetryStore.getState().appendCarData(msg.payload as CarDataPoint[]);
+      return;
+    }
+    if (msg.type === "location") {
+      useTelemetryStore.getState().appendLocation(msg.payload as LocationPoint[]);
+      return;
+    }
+
     set((state) => {
       switch (msg.type) {
         case "connected":
@@ -56,35 +69,22 @@ export const useRaceStore = create<RaceState>((set) => ({
 
         case "stints": {
           const stints = msg.payload as Stint[];
-          const grouped: Record<number, Stint[]> = { ...state.stints };
+          const grouped: Record<number, Stint[]> = {};
           for (const s of stints) {
+            const list = grouped[s.driverNumber] ?? [];
             grouped[s.driverNumber] = [
-              ...(grouped[s.driverNumber] ?? []).filter(
-                (x) => x.stintNumber !== s.stintNumber
-              ),
+              ...list.filter((x) => x.stintNumber !== s.stintNumber),
               s,
             ].sort((a, b) => a.stintNumber - b.stintNumber);
           }
           return { stints: grouped };
         }
 
-        case "team_radio": {
-          const msgs = msg.payload as TeamRadioMessage[];
-          const existingDates = new Set(state.teamRadio.map((m) => m.date));
-          const newMsgs = msgs.filter((m) => !existingDates.has(m.date));
-          return {
-            teamRadio: [...state.teamRadio, ...newMsgs].slice(-100),
-          };
-        }
+        case "team_radio":
+          return { teamRadio: msg.payload as TeamRadioMessage[] };
 
-        case "race_control": {
-          const msgs = msg.payload as RaceControlMessage[];
-          const existingDates = new Set(state.raceControl.map((m) => m.date));
-          const newMsgs = msgs.filter((m) => !existingDates.has(m.date));
-          return {
-            raceControl: [...state.raceControl, ...newMsgs].slice(-200),
-          };
-        }
+        case "race_control":
+          return { raceControl: msg.payload as RaceControlMessage[] };
 
         case "weather":
           return { weather: msg.payload as Weather };
