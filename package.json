@@ -1,0 +1,18 @@
+{
+  "name": "f1-dashboard",
+  "version": "0.0.1",
+  "private": true,
+  "workspaces": [
+    "apps/web",
+    "apps/proxy",
+    "packages/types"
+  ],
+  "scripts": {
+    "dev": "concurrently -n proxy,web -c cyan,magenta \"npm run dev -w apps/proxy\" \"npm run dev -w apps/web\"",
+    "build": "npm run build -w packages/types && npm run build -w apps/proxy && npm run build -w apps/web",
+    "typecheck": "npm run typecheck -w packages/types && npm run typecheck -w apps/proxy && npm run typecheck -w apps/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}

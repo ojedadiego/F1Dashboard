@@ -1,0 +1,44 @@
+/* Design tokens — dark pit-wall theme */
+:root {
+  --color-bg:           #0a0a0f;
+  --color-surface:      #13131a;
+  --color-surface-2:    #1c1c27;
+  --color-border:       #2a2a3a;
+  --color-text:         #e8e8f0;
+  --color-text-muted:   #7070a0;
+
+  /* Sector status colours */
+  --color-purple:       #a855f7;
+  --color-green:        #22c55e;
+  --color-yellow:       #eab308;
+
+  /* Tire compound colours */
+  --color-tire-soft:    #ef4444;
+  --color-tire-medium:  #eab308;
+  --color-tire-hard:    #e8e8f0;
+  --color-tire-inter:   #22c55e;
+  --color-tire-wet:     #3b82f6;
+
+  --radius:             6px;
+  --font-mono:          "JetBrains Mono", "Fira Code", ui-monospace, monospace;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html, body {
+  height: 100%;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+  overflow: hidden;
+}
+
+#__next {
+  height: 100%;
+}
