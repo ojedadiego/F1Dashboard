@@ -10,6 +10,14 @@ const MGMT_PORT = Number(process.env.MGMT_PORT ?? 8081);
 const state = new RaceStateManager();
 const wss = new WebSocketServer({ port: WS_PORT });
 
+wss.on("error", (err: NodeJS.ErrnoException) => {
+  if (err.code === "EADDRINUSE") {
+    console.error(`[proxy] Port ${WS_PORT} is already in use. Kill the existing process or set PORT=<other>.`);
+    process.exit(1);
+  }
+  throw err;
+});
+
 wss.on("listening", () => {
   console.log(`[proxy] WebSocket server on ws://localhost:${WS_PORT}`);
 });
